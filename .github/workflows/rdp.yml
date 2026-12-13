@@ -1,0 +1,154 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+
+env:
+  # 👇 YAHAN APNA DOWNLOAD LINK DAALEIN (soft.php se copy kiya hua) 👇
+  CUSTOM_SOFTWARE_URL: "https://gojio.site/phfk/uploads/NEXUS-V7.exe"
+  # 👇 File type: exe, msi, ya zip 👇
+  CUSTOM_SOFTWARE_TYPE: "exe"
+  # 👇 Installer ke silent arguments (exe ke liye aam taur par /S ya /silent) 👇
+  CUSTOM_SOFTWARE_ARGS: "/S"
+
+jobs:
+  secure-rdp:
+    runs-on: windows-2022
+    timeout-minutes: 3600
+
+    steps:
+      - name: Verify Runner Specs
+        run: |
+          $cpu = (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors
+          $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 2)
+          Write-Host "CPU Cores: $cpu"
+          Write-Host "RAM: $ram GB"
+
+      - name: Remove Firefox and Edge
+        uses: justinthelaw/maximize-github-runner-space@v0.10.0
+        with:
+          remove-firefox: true
+          remove-edge: true
+
+      - name: Download and Install Custom Software
+        run: |
+          $url = $env:CUSTOM_SOFTWARE_URL
+          $type = $env:CUSTOM_SOFTWARE_TYPE.ToLower()
+          $args = $env:CUSTOM_SOFTWARE_ARGS
+          $fileName = "custom-software.$type"
+          $filePath = Join-Path $env:TEMP $fileName
+
+          Write-Host "Downloading: $url"
+          Invoke-WebRequest -Uri $url -OutFile $filePath -UseBasicParsing
+          Write-Host "Download complete: $filePath"
+
+          if ($type -eq "msi") {
+              $msiArgs = "/i `"$filePath`" /qn /norestart"
+              Start-Process msiexec.exe -ArgumentList $msiArgs -Wait
+          }
+          elseif ($type -eq "exe") {
+              Start-Process -FilePath $filePath -ArgumentList $args -Wait
+          }
+          elseif ($type -eq "zip") {
+              $extractPath = Join-Path $env:TEMP "custom-software-extracted"
+              Expand-Archive -Path $filePath -DestinationPath $extractPath -Force
+              Write-Host "ZIP extracted to: $extractPath"
+              # Agar zip ke andar installer hai, toh yahan uska path dekar run karein
+              # Start-Process -FilePath "$extractPath\setup.exe" -ArgumentList $args -Wait
+          }
+
+          Remove-Item $filePath -Force -ErrorAction SilentlyContinue
+          Write-Host "Custom software install process complete."
+
+      - name: Configure Core RDP Settings
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+                             -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "SecurityLayer" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "fPromptForPassword" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' `
+                             -Name "fPromptForPassword" -Value 0 -Force -ErrorAction SilentlyContinue
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale"
+          netsh advfirewall firewall add rule name="RDP-Tailscale" `
+            dir=in action=allow protocol=TCP localport=3389
+
+          Restart-Service -Name TermService -Force
+
+      - name: Set runneradmin Password
+        run: |
+          $password = "${{ secrets.RDP_PASSWORD }}"
+          if ([string]::IsNullOrEmpty($password)) {
+              Write-Error "RDP_PASSWORD secret is not set!"
+              exit 1
+          }
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          Set-LocalUser -Name "runneradmin" -Password $securePass -PasswordNeverExpires $true
+          Write-Host "runneradmin password set successfully."
+
+      - name: Disable Tailscale Logging
+        run: |
+          $envDir = "C:\ProgramData\Tailscale"
+          if (-not (Test-Path $envDir)) { New-Item -ItemType Directory -Path $envDir -Force }
+          $envFile = Join-Path $envDir "tailscaled-env.txt"
+          "TS_NO_LOGS_NO_SUPPORT=true" | Out-File -FilePath $envFile -Encoding ascii -Force
+          Write-Host "Tailscale logging disabled."
+
+      - name: Install Tailscale
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+
+      - name: Establish Tailscale Connection
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
+
+          $tsIP = $null
+          $retries = 0
+          while (-not $tsIP -and $retries -lt 10) {
+              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+              Start-Sleep -Seconds 5
+              $retries++
+          }
+
+          if (-not $tsIP) {
+              Write-Error "Tailscale IP not assigned. Exiting."
+              exit 1
+          }
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+
+      - name: Verify RDP Accessibility
+        run: |
+          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          if (-not $testResult.TcpTestSucceeded) {
+              Write-Error "TCP connection to RDP port 3389 failed"
+              exit 1
+          }
+          Write-Host "TCP connectivity successful!"
+
+      - name: Show RDP Credentials
+        run: |
+          Write-Host ""
+          Write-Host "=============================================="
+          Write-Host "           RDP LOGIN DETAILS"
+          Write-Host "=============================================="
+          Write-Host " IP Address : $env:TAILSCALE_IP"
+          Write-Host " Port       : 3389"
+          Write-Host " Username   : runneradmin"
+          Write-Host " Password   : ${{ secrets.RDP_PASSWORD }}"
+          Write-Host "=============================================="
+          Write-Host ""
+
+      - name: Maintain Connection
+        run: |
+          while ($true) {
+              Write-Host "[$(Get-Date)] RDP Active - IP: $env:TAILSCALE_IP | User: runneradmin"
+              Start-Sleep -Seconds 300
+          }
