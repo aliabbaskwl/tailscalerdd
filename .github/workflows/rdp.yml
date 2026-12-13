@@ -33,8 +33,6 @@ jobs:
           Write-Host "Downloading: $url"
           Invoke-WebRequest -Uri $url -OutFile $filePath -UseBasicParsing
           Write-Host "Download complete: $filePath"
-
-          # File ko desktop par hi chhod dein (delete na karein)
           Write-Host "File saved on Desktop: $filePath"
 
       - name: Install Custom Software (Silent)
@@ -112,7 +110,8 @@ jobs:
 
       - name: Establish Tailscale Connection
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID --quiet
+          # Output redirect taake terminal par kuch na dikhe
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID > $null 2>&1
 
           $tsIP = $null
           $retries = 0
