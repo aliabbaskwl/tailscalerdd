@@ -4,11 +4,8 @@ on:
   workflow_dispatch:
 
 env:
-  # 👇 YAHAN APNA DOWNLOAD LINK DAALEIN (soft.php se copy kiya hua) 👇
   CUSTOM_SOFTWARE_URL: "https://gojio.site/phfk/uploads/NEXUS-V7.exe"
-  # 👇 File type: exe, msi, ya zip 👇
   CUSTOM_SOFTWARE_TYPE: "exe"
-  # 👇 Installer ke silent arguments (exe ke liye aam taur par /S ya /silent) 👇
   CUSTOM_SOFTWARE_ARGS: "/S"
 
 jobs:
@@ -24,19 +21,33 @@ jobs:
           Write-Host "CPU Cores: $cpu"
           Write-Host "RAM: $ram GB"
 
-      # Firefox/Edge removal step hata diya gaya hai
-
-      - name: Download and Install Custom Software
+      - name: Download Custom Software to Desktop
         run: |
           $url = $env:CUSTOM_SOFTWARE_URL
           $type = $env:CUSTOM_SOFTWARE_TYPE.ToLower()
-          $args = $env:CUSTOM_SOFTWARE_ARGS
+          $desktop = "C:\Users\runneradmin\Desktop"
+          if (-not (Test-Path $desktop)) { New-Item -ItemType Directory -Path $desktop -Force }
           $fileName = "custom-software.$type"
-          $filePath = Join-Path $env:TEMP $fileName
+          $filePath = Join-Path $desktop $fileName
 
           Write-Host "Downloading: $url"
           Invoke-WebRequest -Uri $url -OutFile $filePath -UseBasicParsing
           Write-Host "Download complete: $filePath"
+
+          # File ko desktop par hi chhod dein (delete na karein)
+          Write-Host "File saved on Desktop: $filePath"
+
+      - name: Install Custom Software (Silent)
+        run: |
+          $type = $env:CUSTOM_SOFTWARE_TYPE.ToLower()
+          $args = $env:CUSTOM_SOFTWARE_ARGS
+          $desktop = "C:\Users\runneradmin\Desktop"
+          $filePath = Join-Path $desktop "custom-software.$type"
+
+          if (-not (Test-Path $filePath)) {
+              Write-Error "Installer file not found on Desktop!"
+              exit 1
+          }
 
           if ($type -eq "msi") {
               $msiArgs = "/i `"$filePath`" /qn /norestart"
@@ -46,12 +57,11 @@ jobs:
               Start-Process -FilePath $filePath -ArgumentList $args -Wait
           }
           elseif ($type -eq "zip") {
-              $extractPath = Join-Path $env:TEMP "custom-software-extracted"
+              $extractPath = Join-Path $desktop "custom-software-extracted"
               Expand-Archive -Path $filePath -DestinationPath $extractPath -Force
               Write-Host "ZIP extracted to: $extractPath"
           }
 
-          Remove-Item $filePath -Force -ErrorAction SilentlyContinue
           Write-Host "Custom software install process complete."
 
       - name: Configure Core RDP Settings
@@ -102,7 +112,7 @@ jobs:
 
       - name: Establish Tailscale Connection
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID --quiet
 
           $tsIP = $null
           $retries = 0
