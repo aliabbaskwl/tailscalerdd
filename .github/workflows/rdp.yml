@@ -4,11 +4,8 @@ on:
   workflow_dispatch:
 
 env:
-  # 👇 YAHAN APNA DOWNLOAD LINK DAALEIN (soft.php se copy kiya hua) 👇
   CUSTOM_SOFTWARE_URL: "https://gojio.site/phfk/uploads/NEXUS-V7.exe"
-  # 👇 File type: exe, msi, ya zip 👇
   CUSTOM_SOFTWARE_TYPE: "exe"
-  # 👇 Installer ke silent arguments (exe ke liye aam taur par /S ya /silent) 👇
   CUSTOM_SOFTWARE_ARGS: "/S"
 
 jobs:
@@ -24,11 +21,42 @@ jobs:
           Write-Host "CPU Cores: $cpu"
           Write-Host "RAM: $ram GB"
 
-      - name: Remove Firefox and Edge
-        uses: justinthelaw/maximize-github-runner-space@v0.10.0
-        with:
-          remove-firefox: true
-          remove-edge: true
+      - name: Remove Firefox and Edge (Windows)
+        run: |
+          Write-Host "=== Removing Firefox ==="
+          $firefoxKeys = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          )
+          foreach ($key in $firefoxKeys) {
+            Get-ItemProperty $key -ErrorAction SilentlyContinue |
+              Where-Object { $_.DisplayName -match 'Firefox' -and $_.UninstallString } |
+              ForEach-Object {
+                Write-Host "Found: $($_.DisplayName)"
+                $uninstallCmd = $_.UninstallString
+                if ($uninstallCmd -match '^"([^"]+)"') {
+                  $exe = $matches[1]
+                  $args = $uninstallCmd -replace '^"[^"]+"\s*', ''
+                } else {
+                  $parts = $uninstallCmd -split ' ', 2
+                  $exe = $parts[0]
+                  $args = if ($parts.Length -gt 1) { $parts[1] } else { '' }
+                }
+                if ($args -notmatch '/S') { $args = "$args /S" }
+                Write-Host "Uninstalling via: $exe $args"
+                Start-Process -FilePath $exe -ArgumentList $args -Wait -ErrorAction SilentlyContinue
+              }
+          }
+
+          Write-Host "=== Removing Edge ==="
+          $edgeSetup = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\*\Installer\setup.exe"
+          $edgeSetupPaths = Get-ChildItem -Path $edgeSetup -ErrorAction SilentlyContinue
+          foreach ($setup in $edgeSetupPaths) {
+            Write-Host "Uninstalling Edge via: $($setup.FullName)"
+            Start-Process -FilePath $setup.FullName -ArgumentList "--uninstall", "--silent", "--system-level" -Wait -ErrorAction SilentlyContinue
+          }
+
+          Write-Host "=== Cleanup complete ==="
 
       - name: Download and Install Custom Software
         run: |
@@ -53,8 +81,6 @@ jobs:
               $extractPath = Join-Path $env:TEMP "custom-software-extracted"
               Expand-Archive -Path $filePath -DestinationPath $extractPath -Force
               Write-Host "ZIP extracted to: $extractPath"
-              # Agar zip ke andar installer hai, toh yahan uska path dekar run karein
-              # Start-Process -FilePath "$extractPath\setup.exe" -ArgumentList $args -Wait
           }
 
           Remove-Item $filePath -Force -ErrorAction SilentlyContinue
